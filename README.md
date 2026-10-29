@@ -1,5 +1,7 @@
 # tasklane
 
+[项目主页](https://mapseekai.github.io/tasklane-web/) | [在线文档](https://mapseekai.github.io/tasklane-web/docs/) | [变更日志](https://mapseekai.github.io/tasklane-web/blog/)
+
 面向浏览器 Web Worker 与 Node.js `worker_threads` 的高性能任务运行时，适合 GIS、图形处理、数据转换、WASM 计算、栅格/矢量预处理、文件解析等 CPU 密集型与大规模二进制数据场景。
 
 核心目标是统一管理 **Worker 生命周期、任务调度、资源预算、数据所有权、取消、亲和性、结果背压与运行指标**，让业务代码专注于任务实现。

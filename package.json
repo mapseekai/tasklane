@@ -56,6 +56,7 @@
     "benchmark:resident": "pnpm build && node benchmarks/resident.mjs",
     "benchmark:blocked": "pnpm build && node benchmarks/blocked.mjs"
   },
+  "homepage": "https://mapseekai.github.io/tasklane-web/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mapseekai/tasklane.git"

@@ -1,5 +1,7 @@
 # tasklane
 
+<img src="docs/assets/logo.svg" alt="tasklane logo" width="64" height="64">
+
 [项目主页](https://mapseekai.github.io/tasklane-web/) | [在线文档](https://mapseekai.github.io/tasklane-web/docs/) | [变更日志](https://mapseekai.github.io/tasklane-web/blog/)
 
 面向浏览器 Web Worker 与 Node.js `worker_threads` 的高性能任务运行时，适合 GIS、图形处理、数据转换、WASM 计算、栅格/矢量预处理、文件解析等 CPU 密集型与大规模二进制数据场景。
@@ -76,10 +78,10 @@ Session 适合需要长期绑定同一 Worker 的运行时：
 
 ## 安装与验证
 
-当前版本为 `0.2.0-beta.2`，通过 npm 的 `beta` 通道发布，适合业务试点验证。仓库构建和 Node 示例需要 Node.js 22+ 与 pnpm，浏览器端使用 Web Worker。
+当前版本为 `0.2.0`，通过 npm 的 `latest` 通道发布。仓库构建和 Node 示例需要 Node.js 22+ 与 pnpm，浏览器端使用 Web Worker。
 
 ```sh
-npm install @mapseekai/tasklane@beta
+npm install @mapseekai/tasklane
 ```
 
 源码构建与示例验证：

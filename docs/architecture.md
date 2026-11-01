@@ -1,6 +1,6 @@
 # tasklane 整体架构、模块与核心功能
 
-本文依据当前仓库 `0.2.0-beta.2` 的源码整理。tasklane 是一个零运行时依赖的 TypeScript 任务运行时，在浏览器 Web Worker 和 Node.js `worker_threads` 上提供统一的任务执行与资源管理模型。
+本文依据当前仓库 `0.2.0` 的源码整理。tasklane 是一个零运行时依赖的 TypeScript 任务运行时，在浏览器 Web Worker 和 Node.js `worker_threads` 上提供统一的任务执行与资源管理模型。
 
 应用提供计算函数和 Worker 入口；tasklane 负责安排执行位置、控制并发和资源准入、传输输入输出，并在任务或业务生命周期结束时清理资源。GIS、图形、文件解析和 WASM 是可接入的业务场景，具体算法由应用实现。
 

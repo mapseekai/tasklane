@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 — 2026-11-01
+
+- Promote 0.2.0-beta.2 to the first stable 0.2.0 release; no runtime behavior changes since beta.2.
+- Publish the package on npm's latest channel and include the project logo in the package.
+- Link the documentation site and expand architecture documentation.
+
 ## 0.2.0-beta.2 — 2026-09-26
 
 - Encode array prefixes without string index keys and decode them in place, preserving holes, custom properties, graph identity and scalar values. Protocol v7 requires updating the main package and Worker bundle together.

@@ -55,13 +55,15 @@ export function asError(value: unknown): Error {
 }
 
 export function aborted(reason?: unknown): RuntimeError {
-  return new RuntimeError(
-    'ABORTED',
-    reason === undefined ? 'Task cancelled' : asError(reason).message,
-    {
-      cause: reason,
-    },
-  );
+  let message = 'Task cancelled';
+  if (reason !== undefined) {
+    try {
+      message = String(reason instanceof Error ? reason.message : reason);
+    } catch {
+      // A throwing accessor or conversion must not interrupt cancellation.
+    }
+  }
+  return new RuntimeError('ABORTED', message, { cause: reason });
 }
 
 export function integer(value: number, name: string, minimum = 0): number {

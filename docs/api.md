@@ -139,6 +139,7 @@ const handle = scope.enqueue('project', {
 - **`affinity`**：软 Worker 亲和性，支持字符串或 `{ keys: readonly string[] }`（最多 128 个 key，单 key 最长 1024 字符）。
 - **`budget`**：准入时预留的 `{ inputBytes, scratchBytes, outputBytes }`，须覆盖二进制数据与协议元数据。
 - **`prepare`**：获得准入后在调用线程**同步**执行，必须直接返回 `{ payload, transfer? }`；返回 Promise/thenable 会以 `INVALID_ARGUMENT` 拒绝。
+- **`onProgress`** 收到进度时执行。回调抛错或返回的 Promise 被拒绝时，Runtime 增加 `observerErrors` 并通知 `onDiagnostic`。进度确认和任务完成都不等待观察回调。诊断回调自身的失败不会再次触发诊断。
 - **`discardResult`**：设为 `true` 时，任务成功后立即丢弃结果并归还输出额度，`result` 返回已释放租约（访问 `.value` 抛 `RESULT_RELEASED`），失败仍通过 `result` 抛出。
 
 ### blobLimits
@@ -191,6 +192,7 @@ interface TaskHandle<T> {
 
 - **`state`**：`'queued' | 'preparing' | 'prepared' | 'starting' | 'running' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled'`。
 - **`result`**：兑现 `ResultLease<T>` 或拒绝错误。
+- **`cancel(reason?)`** 请求取消。取消生效时，`result` 以 `ABORTED` 拒绝，原始原因保留在错误的 `cause` 中。无法读取原因文本时使用默认消息。
 - **`settled`**：在物理生命周期结束后兑现，不表达业务成功或失败。
 - **`timing`**：`queueMs`、`startupMs`、`prepareMs`、`roundTripMs`、`workerMs`、`totalMs`。
 

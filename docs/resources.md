@@ -67,6 +67,7 @@ await ctx.cache.delete('db');
 
 - **Progress 限制**：仅允许普通对象、数组、有限数字、字符串、布尔与 `null`/`undefined`（禁止二进制）；上限为 64 个对象、256 条边、4 KiB 元数据。单任务最多一条在途 progress，发送间隔至少 16 ms，等待 ACK 期间仅保留最新快照。任务结束后关闭发送，后续 `checkpoint()` 拒绝。
 - **事件循环让出**：`ctx.checkpoint()` 在 Node 使用 `setImmediate`，浏览器优先 `scheduler.yield`、回退 `MessageChannel`。
+- **发送前取消**　`enqueue` 和 `enqueuePrepared` 在读取准备结果、复制转移列表及编码后再次检查取消状态。此时已取消的任务不会发给 Worker，Runtime 也不会转移输入缓冲区。已发送的缓冲区无法通过取消取回。
 - **取消与截止时间**：启动期取消仍受 `executionTimeoutMs` 约束；已发送的 Worker 任务超时会强制终止。
 - **协议版本**：当前为协议 v7（支持数组按位置编码、progress ACK、Scope release ACK 与 `cache-control` / `cache-controlled`）。主线程包与 Worker bundle 必须同步升级。
 

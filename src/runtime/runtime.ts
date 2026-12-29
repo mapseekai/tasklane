@@ -193,6 +193,16 @@ const MiB = 1024 ** 2;
 const priorities = { interactive: 0, foreground: 1, background: 2 } as const;
 let runtimeSerial = 0;
 
+function notifyObserver(notify: () => unknown, onError: (cause: unknown) => void): void {
+  try {
+    // A void callback may return a promise. Never wait for it before acknowledging progress.
+    const result = notify();
+    if (result !== undefined) void Promise.resolve(result).catch(onError);
+  } catch (error) {
+    onError(error);
+  }
+}
+
 /** Application-owned runtime; no hidden module-global pool, CPU budget or dataset. */
 export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
   private readonly pools = new Map<string, Pool>();
@@ -1557,6 +1567,23 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
       while (this.queue.size) {
         const now = performance.now();
         let chosen: Slot | undefined;
+        const selectSlot = (candidate: Job): boolean => {
+          let slot: Slot | undefined;
+          try {
+            slot = this.findSlot(candidate);
+          } catch (error) {
+            this.finish(candidate, undefined, asError(error));
+            return false;
+          }
+          // The factory may synchronously cancel and remove this job during findSlot.
+          if (!this.queue.has(candidate)) return false;
+          if (!slot) {
+            this.scheduler.suspend(candidate, this.slotWaitKeys(candidate));
+            return false;
+          }
+          chosen = slot;
+          return true;
+        };
         const job = this.scheduler.select(
           now,
           (candidate) => {
@@ -1581,14 +1608,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
                       this.options.maxActiveTasks - this.interactive.activeTasks)
             )
               return block(producing ? 'preparing' : 'active');
-            if (candidate.reserved) {
-              try {
-                chosen = this.findSlot(candidate);
-              } catch (error) {
-                this.finish(candidate, undefined, asError(error));
-              }
-              return chosen !== undefined || block(...this.slotWaitKeys(candidate));
-            }
+            if (candidate.reserved) return selectSlot(candidate);
             if (
               !candidate.options.discardResult &&
               (this.resultReservations + this.leaseCount >= this.options.maxResultLeases ||
@@ -1625,14 +1645,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
                 );
               return block('budget', ...this.slotWaitKeys(candidate));
             }
-            if (producing) return true;
-            try {
-              chosen = this.findSlot(candidate);
-            } catch (error) {
-              this.failQueued(candidate, asError(error));
-              return false;
-            }
-            return chosen !== undefined || block(...this.slotWaitKeys(candidate));
+            return producing || selectSlot(candidate);
           },
           (candidate) => !candidate.reserved,
         );
@@ -2013,11 +2026,14 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
           throw new RuntimeError('EXECUTION_TIMEOUT', 'Preparation exceeded deadline');
         if (!input || !Object.hasOwn(input, 'payload'))
           throw new RuntimeError('INVALID_ARGUMENT', 'prepareAsync must return a payload');
+        // A Proxy can cancel the task during the own-property check.
+        job.controller.signal.throwIfAborted();
         job.preparedInput = input;
         job.phase = 'prepared';
         job.state = 'prepared';
       } catch (error) {
-        this.finish(job, undefined, asError(error));
+        // A producer can rethrow the external abort reason, already handled by cancel().
+        this.finish(job, undefined, job.cancelled ? undefined : asError(error));
       } finally {
         clearTimeout(job.preparationTimer);
         job.timing.prepareMs = performance.now() - started;
@@ -2090,9 +2106,9 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         if (!asynchronouslyPrepared) job.timing.prepareMs = performance.now() - started;
       }
       job.controller.signal.throwIfAborted();
-      if (slot.state !== 'ready')
-        throw new RuntimeError('WORKER_FAILED', 'Worker was lost during input preparation');
-      validateBlobTransfers(prepared.transfer);
+      const transferList = prepared.transfer;
+      const transfers = transferList === undefined ? undefined : [...transferList];
+      validateBlobTransfers(transfers);
       const payload = encodePacket(
         prepared.payload,
         job.options.budget.inputBytes,
@@ -2102,6 +2118,10 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
       const bytes = packetBytes(payload);
       if (bytes > job.options.budget.inputBytes)
         throw new RuntimeError('BUDGET_EXCEEDED', 'Prepared input exceeds reserved inputBytes');
+      // Reading the payload or iterating the caller's transfer list can reenter cancel().
+      job.controller.signal.throwIfAborted();
+      if (slot.state !== 'ready')
+        throw new RuntimeError('WORKER_FAILED', 'Worker was lost during input preparation');
       job.state = 'running';
       job.phase = 'execute';
       job.postedAt = performance.now();
@@ -2118,11 +2138,11 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
           maxOutputBytes: job.options.budget.outputBytes,
           maxOutputBlobBytes: job.options.blobLimits!.outputBytes,
         },
-        prepared.transfer,
+        transfers,
       );
       this.counters.inputBytes += bytes;
     } catch (error) {
-      this.finish(job, undefined, asError(error));
+      this.finish(job, undefined, job.cancelled ? undefined : asError(error));
     }
   }
   private updateCacheStats(slot: Slot, raw: unknown): boolean {
@@ -2319,13 +2339,11 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         return;
       }
       if (!job.cancelled && !job.scope.closed && job.options.onProgress) {
-        try {
-          job.options.onProgress(message.value);
-        } catch (error) {
-          this.observe(
-            new RuntimeError('REMOTE_ERROR', 'Progress observer threw', { cause: error }),
-          );
-        }
+        notifyObserver(
+          () => job.options.onProgress?.(message.value),
+          (cause) =>
+            this.observe(new RuntimeError('REMOTE_ERROR', 'Progress observer threw', { cause })),
+        );
       }
       try {
         slot.endpoint.postMessage({
@@ -2386,19 +2404,20 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
   private cancel(job: Job, reason?: unknown): void {
     if (job.phase === 'done' || job.cancelled) return;
     job.cancelled = true;
-    job.controller.abort(aborted(reason));
-    job.result.reject(aborted(reason));
+    const error = aborted(reason);
+    job.controller.abort(error);
+    job.result.reject(error);
     job.removeSignal?.();
     job.removeSignal = undefined;
     if (job.state === 'queued' || job.phase === 'prepared') {
-      this.finish(job, undefined, aborted(reason));
+      this.finish(job, undefined, error);
       return;
     }
     job.state = 'cancelling';
     const slot = job.slot;
     if (!slot || job.postedAt === undefined) return; // Startup is bounded by its physical deadline.
     if (job.options.cancellation === 'terminate') {
-      void this.retire(slot, aborted(reason));
+      void this.retire(slot, error);
     } else if (job.options.cancellation === 'cooperative' && slot.state === 'ready') {
       try {
         slot.endpoint.postMessage({
@@ -2469,7 +2488,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
     if (job.cancelled || job.scope.closed || job.session?.closed) {
       job.state = 'cancelled';
       this.counters.cancelled++;
-      job.result.reject(aborted(error));
+      if (!job.cancelled) job.result.reject(aborted(error));
     } else if (error || !result) {
       job.state = 'failed';
       this.counters.failed++;
@@ -2710,11 +2729,12 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
   }
   private observe(error: RuntimeError): void {
     this.counters.observerErrors++;
-    try {
-      this.diagnostic?.(error);
-    } catch {
-      /* Observers cannot break lifecycle cleanup. */
-    }
+    notifyObserver(
+      () => this.diagnostic?.(error),
+      () => {
+        // Diagnostic failures must not recursively report themselves.
+      },
+    );
   }
 }
 

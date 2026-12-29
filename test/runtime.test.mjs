@@ -139,6 +139,182 @@ test('pre-aborted signal causes no worker allocation', async (t) => {
   await assert.rejects(a.result, { code: 'ABORTED' });
   assert.equal(rt.stats.workers, 0);
 });
+test('cancellation tolerates unprintable reasons and preserves the original cause', async (t) => {
+  const rt = runtime({ maxQueuedTasks: 1 });
+  t.after(() => rt.disposeWithin(3000));
+  const scope = rt.createScope();
+  const unreadable = Object.defineProperty(new Error(), 'message', {
+    get() {
+      throw new Error('unreadable');
+    },
+  });
+  for (const reason of [Object.create(null), unreadable]) {
+    const task = scope.enqueue('ping', options(1, { signal: AbortSignal.abort(reason) }));
+    await assert.rejects(task.result, (error) => {
+      assert.equal(error.code, 'ABORTED');
+      assert.equal(error.message, 'Task cancelled');
+      assert.equal(error.cause, reason);
+      return true;
+    });
+    await task.settled;
+    assert.equal(rt.stats.queued, 0);
+  }
+  assert.equal((await take(scope.enqueue('ping', options(1)))).value, 1);
+});
+test('explicit cancellation reads the reason once even when repeated', async (t) => {
+  const rt = owned(t);
+  const scope = rt.createScope();
+  for (const running of [false, true]) {
+    let reads = 0;
+    const reason = {
+      toString() {
+        if (++reads > 1) throw new Error('read twice');
+        return 'stop';
+      },
+    };
+    const cancel = () => {
+      task.cancel(reason);
+      task.cancel('again');
+    };
+    const task = scope.enqueue('progress', options(null, { onProgress: cancel }));
+    if (!running) cancel();
+    await assert.rejects(task.result, { code: 'ABORTED', message: 'stop' });
+    await task.settled;
+    assert.equal(reads, 1);
+    assert.equal(rt.stats.active, 0);
+  }
+});
+
+test('cancellation during the async payload check releases the queue without a Worker', async (t) => {
+  const rt = owned(t, { maxQueuedTasks: 1 });
+  const scope = rt.createScope();
+  const controller = new AbortController();
+  const input = new Proxy(
+    { payload: 1 },
+    {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === 'payload') controller.abort();
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    },
+  );
+  const task = scope.enqueuePrepared('ping', {
+    ...options(null, { signal: controller.signal }),
+    preparationScratchBytes: 8,
+    prepareAsync: async () => input,
+  });
+  await assert.rejects(task.result, { code: 'ABORTED' });
+  await task.settled;
+  assert.equal(task.state, 'cancelled');
+  assert.equal(rt.stats.workerStarts, 0);
+  assert.equal(rt.stats.queued, 0);
+  assert.equal(rt.stats.reserved.scratchBytes, 0);
+  assert.equal((await take(scope.enqueue('ping', options(2)))).value, 2);
+});
+
+for (const method of ['enqueue', 'enqueuePrepared']) {
+  test(`${method} releases reservations when preparation rethrows the abort reason`, async (t) => {
+    const rt = runtime({ maxQueuedTasks: 1 });
+    t.after(() => rt.disposeWithin(3000));
+    const scope = rt.createScope();
+    const controller = new AbortController();
+    let reads = 0;
+    const reason = {
+      toString() {
+        reads++;
+        throw new Error('unprintable');
+      },
+    };
+    const prepare = () => {
+      controller.abort(reason);
+      controller.signal.throwIfAborted();
+    };
+    const task = scope[method]('ping', {
+      ...options(null, { signal: controller.signal }),
+      prepare,
+      preparationScratchBytes: 8,
+      prepareAsync: async () => prepare(),
+    });
+    await assert.rejects(task.result, { code: 'ABORTED', message: 'Task cancelled' });
+    await task.settled;
+    assert.equal(reads, 1);
+    assert.equal(rt.stats.queued, 0);
+    assert.equal(rt.stats.active, 0);
+    assert.equal(rt.stats.reserved.inputBytes, 0);
+    assert.equal(rt.stats.reserved.scratchBytes, 0);
+    assert.equal(rt.stats.reserved.outputBytes, 0);
+    assert.equal((await take(scope.enqueue('ping', options(2)))).value, 2);
+  });
+
+  test(`${method} cannot readmit a task cancelled by its Worker factory`, async (t) => {
+    const controller = new AbortController();
+    const spawn = nodeWorker(new URL('./fixtures/node-worker.mjs', import.meta.url));
+    const factory = () => {
+      controller.abort();
+      return spawn();
+    };
+    const rt = owned(t, { pools: { cpu: { factory, size: 1 } }, maxResultLeases: 1 });
+    const scope = rt.createScope();
+    const task = scope[method]('ping', {
+      ...options(1, { signal: controller.signal }),
+      preparationScratchBytes: 0,
+      prepareAsync: async () => ({ payload: 1 }),
+    });
+    await task.settled;
+    assert.equal(task.state, 'cancelled');
+    assert.equal(rt.stats.active, 0);
+    assert.equal(rt.stats.reserved.inputBytes, 0);
+    assert.equal(rt.stats.reserved.outputBytes, 0);
+    await assert.rejects(task.result, { code: 'ABORTED' });
+
+    const first = await scope.enqueue('ping', options(2)).result;
+    const next = scope.enqueue('ping', options(3));
+    await Promise.resolve(); // Allow the queued admission pass to run.
+    assert.equal(next.state, 'queued');
+    assert.equal(rt.stats.leases, 1);
+    first.release();
+    first.release();
+    assert.equal((await take(next)).value, 3);
+    assert.equal(rt.stats.leases, 0);
+    assert.equal(rt.stats.cancelled, 1);
+    assert.equal(rt.stats.workerStarts, 1);
+  });
+
+  test(`${method} stops before transfer when reading the prepared input cancels`, async (t) => {
+    const rt = owned(t);
+    const scope = rt.createScope();
+    for (const trigger of ['payload', 'transfer', 'entry']) {
+      const controller = new AbortController();
+      const buffer = new ArrayBuffer(4);
+      const list = [buffer];
+      const input = { payload: buffer, transfer: list };
+      const target = trigger === 'entry' ? list : input;
+      const key = trigger === 'entry' ? 0 : trigger;
+      const value = target[key];
+      Object.defineProperty(target, key, {
+        get() {
+          controller.abort();
+          return value;
+        },
+      });
+      const task = scope[method]('ping', {
+        ...options(null, { cancellation: 'terminate', signal: controller.signal }),
+        preparationScratchBytes: 0,
+        prepare: () => input,
+        prepareAsync: async () => input,
+      });
+      await assert.rejects(task.result, { code: 'ABORTED' });
+      await task.settled;
+      assert.equal(buffer.byteLength, 4);
+      assert.equal(rt.stats.inputBytes, 0);
+      assert.equal(rt.stats.reserved.inputBytes, 0);
+      assert.equal(rt.stats.reserved.outputBytes, 0);
+      assert.equal(rt.stats.active, 0);
+    }
+    assert.equal(rt.stats.cancelled, 3);
+    assert.equal(rt.stats.workerTerminations, 0);
+  });
+}
 test('logical cancellation does not free a physically busy worker', async (t) => {
   const rt = owned(t, { maxActiveTasks: 1 });
   const s = rt.createScope();
@@ -318,6 +494,50 @@ test('observer exceptions do not interfere with completion', async (t) => {
   );
   assert.equal(result, 3);
   assert.ok(rt.stats.observerErrors >= 1);
+});
+test('async observer failures are isolated and progress ACKs never wait for observers', async (t) => {
+  const spawn = nodeWorker(new URL('./fixtures/node-worker.mjs', import.meta.url));
+  let acknowledgements = 0;
+  const factory = () => {
+    const worker = spawn();
+    return {
+      ...worker,
+      postMessage(message, transfer) {
+        if (message.type === 'progress-ack') acknowledgements++;
+        worker.postMessage(message, transfer);
+      },
+    };
+  };
+  const diagnostics = [];
+  const rt = owned(t, {
+    pools: { cpu: { factory, size: 1 } },
+    onDiagnostic: async (error) => {
+      diagnostics.push(error);
+      throw new Error('diagnostic failure');
+    },
+  });
+  const scope = rt.createScope();
+  const failure = new Error('observer failure');
+  let calls = 0;
+  for (const pending of [false, true]) {
+    const task = scope.enqueue(
+      'progress',
+      options(null, {
+        onProgress: async () => {
+          calls++;
+          if (pending) return new Promise(() => {});
+          throw failure;
+        },
+      }),
+    );
+    assert.equal(await take(task), 3);
+    await task.settled;
+    assert.equal(acknowledgements, calls);
+  }
+  assert.ok(diagnostics.length > 0);
+  assert.ok(diagnostics.length < calls);
+  assert.ok(diagnostics.every((error) => error.cause === failure));
+  assert.equal(rt.stats.observerErrors, diagnostics.length);
 });
 test('scope disposal releases leases, cancels children, preserves unrelated scope', async (t) => {
   const rt = owned(t);

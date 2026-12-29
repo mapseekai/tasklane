@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Prevent Worker factory cancellation from admitting a finished task twice and exceeding the result lease limit.
+- Isolate rejected progress and diagnostic callbacks without delaying progress acknowledgements.
+- Preserve cancellation and cleanup when the cancellation reason cannot be converted to text.
+- Stop dispatch and buffer transfer if reading the prepared input cancels the task.
+
 ## 0.2.0 — 2026-11-01
 
 - Promote 0.2.0-beta.2 to the first stable 0.2.0 release; no runtime behavior changes since beta.2.

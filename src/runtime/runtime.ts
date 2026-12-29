@@ -9,6 +9,7 @@ import {
 import {
   aborted,
   asError,
+  errorMessage,
   integer,
   required,
   RuntimeError,
@@ -639,7 +640,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         await this.reclaimSlot(slot, reason);
         workersReclaimed++;
       } catch (error) {
-        failures.push({ pool: name, worker: slot.epoch, message: asError(error).message });
+        failures.push({ pool: name, worker: slot.epoch, message: errorMessage(error) });
       }
     }
     for (const slot of [...pool.slots]) {
@@ -649,7 +650,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
       try {
         await this.resizeCache(slot, cacheBytes, cacheBytes < slot.cacheLimit);
       } catch (error) {
-        failures.push({ pool: name, worker: slot.epoch, message: asError(error).message });
+        failures.push({ pool: name, worker: slot.epoch, message: errorMessage(error) });
       }
     }
     this.schedule(`pool:${name}`, 'workers', 'cache-budget');
@@ -2004,7 +2005,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         endpoint.onFailure((error) => {
           void this.retire(
             slot,
-            new RuntimeError('WORKER_FAILED', error.message, { cause: error }),
+            new RuntimeError('WORKER_FAILED', errorMessage(error), { cause: error }),
           );
         }),
       );
@@ -2021,7 +2022,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         cacheEntries: pool.options.cacheEntries,
       });
     } catch (error) {
-      const failure = new RuntimeError('WORKER_FAILED', asError(error).message);
+      const failure = new RuntimeError('WORKER_FAILED', errorMessage(error), { cause: error });
       void this.retire(slot, failure);
       throw failure;
     }
@@ -2469,7 +2470,10 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
           scope: job.scope.id,
         });
       } catch (error) {
-        void this.retire(slot, new RuntimeError('WORKER_FAILED', asError(error).message));
+        void this.retire(
+          slot,
+          new RuntimeError('WORKER_FAILED', errorMessage(error), { cause: error }),
+        );
       }
     }
     // discard mode deliberately waits for the physical result, without sending cancel.

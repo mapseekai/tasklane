@@ -338,6 +338,26 @@ test('Node endpoint keeps error protection across unsubscribe and terminate unti
   assert.equal(worker.listenerCount('error'), 0);
 });
 
+test('a Node Worker throwing null reports a failure and releases its slot', async (t) => {
+  const factory = () => nodeEndpoint(new Worker('throw null', { eval: true }));
+  const rt = createWorkerRuntime({ pools: { cpu: { factory, size: 1 } } });
+  t.after(() => rt.disposeWithin(3000));
+  const task = rt.createScope().enqueue('ping', {
+    pool: 'cpu',
+    budget: { inputBytes: 0, scratchBytes: 0, outputBytes: 0 },
+    prepare: () => ({ payload: null }),
+  });
+  await assert.rejects(task.result, (error) => {
+    assert.equal(error.code, 'WORKER_FAILED');
+    assert.ok(error.cause instanceof Error);
+    return true;
+  });
+  await task.settled;
+  await rt.disposeWithin(3000);
+  assert.equal(rt.stats.workers, 0);
+  assert.equal(rt.stats.reserved.cacheBytes, 0);
+});
+
 test('real Node worker error/termination races never escape detached failure listeners', async () => {
   for (let i = 0; i < 20; i++) {
     const worker = new Worker('setTimeout(() => { throw Error("race"); }, 0)', { eval: true });

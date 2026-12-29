@@ -213,6 +213,45 @@ test('cancellation during the async payload check releases the queue without a W
 });
 
 for (const method of ['enqueue', 'enqueuePrepared']) {
+  test(`${method} settles and releases credits for unprintable preparation failures`, async (t) => {
+    const rt = runtime({ maxActiveTasks: 1, maxResultLeases: 1 });
+    t.after(() => rt.disposeWithin(3000));
+    const scope = rt.createScope();
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const original = new Error('original');
+    for (const reason of [Object.create(null), revoked.proxy, original, 'plain text']) {
+      const task = scope[method]('ping', {
+        ...options(null),
+        prepare: () => ({
+          get payload() {
+            throw reason;
+          },
+        }),
+        preparationScratchBytes: 8,
+        prepareAsync: async () => {
+          throw reason;
+        },
+      });
+      await assert.rejects(task.result, (error) => {
+        assert.ok(error instanceof Error);
+        if (reason === original) assert.equal(error, original);
+        else if (typeof reason === 'string') assert.equal(error.message, reason);
+        else assert.equal(error.cause, reason);
+        return true;
+      });
+      await task.settled;
+      assert.equal(task.state, 'failed');
+      assert.equal(rt.stats.active, 0);
+      assert.equal(rt.stats.queued, 0);
+      assert.equal(rt.stats.reserved.inputBytes, 0);
+      assert.equal(rt.stats.reserved.scratchBytes, 0);
+      assert.equal(rt.stats.reserved.outputBytes, 0);
+    }
+    assert.equal(rt.stats.failed, 4);
+    assert.equal((await take(scope.enqueue('ping', options(42)))).value, 42);
+  });
+
   test(`${method} releases reservations when preparation rethrows the abort reason`, async (t) => {
     const rt = runtime({ maxQueuedTasks: 1 });
     t.after(() => rt.disposeWithin(3000));

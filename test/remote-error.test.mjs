@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { encodeError, decodeError } from '../dist/remote-error.js';
-import { RuntimeError } from '../dist/index.js';
+import { createWorkerRuntime, RuntimeError } from '../dist/index.js';
+import { createLoopback } from '../dist/testing.js';
+import { output, serve } from '../dist/host.js';
 import { runtime, options, take } from './helpers.mjs';
 
 test('real Node Worker preserves business failure information with stable Runtime codes', async (t) => {
@@ -65,6 +67,68 @@ test('remote error fields and details are bounded and invalid details preserve t
     decodeError(encodeError(new RuntimeError('BUDGET_EXCEEDED', 'full'))).code,
     'BUDGET_EXCEEDED',
   );
+});
+
+test('remote failures remain encodable when error metadata cannot be inspected', () => {
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const unreadable = new Proxy(
+    {},
+    {
+      getOwnPropertyDescriptor() {
+        throw Error('unreadable');
+      },
+    },
+  );
+  const badCode = Object.defineProperty(new RuntimeError('INVALID_ARGUMENT', 'invalid'), 'code', {
+    get() {
+      throw Error('unreadable');
+    },
+  });
+  for (const error of [revoked.proxy, unreadable, badCode]) {
+    const wire = structuredClone(encodeError(error));
+    assert.equal(decodeError(wire).code, 'REMOTE_ERROR');
+  }
+});
+
+test('uninspectable handler and disposer failures allow Worker reuse and disposal retry', async (t) => {
+  const link = createLoopback();
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  let disposals = 0;
+  const stop = serve(link.host, {
+    fail() {
+      throw revoked.proxy;
+    },
+    open(_, ctx) {
+      ctx.cache.setResource('db', {}, 8, () => {
+        if (++disposals === 1) throw revoked.proxy;
+      });
+      return output(42);
+    },
+  });
+  const rt = createWorkerRuntime({
+    pools: { cpu: { factory: () => link.endpoint, size: 1, cacheBytes: 8 } },
+    executionTimeoutMs: 1000,
+  });
+  t.after(async () => {
+    try {
+      await rt.disposeWithin(3000);
+    } finally {
+      stop();
+    }
+  });
+  const session = await rt.createScope().acquireSession('cpu');
+  const input = { budget: options(null).budget, prepare: () => ({ payload: null }) };
+  await assert.rejects(session.enqueue('fail', input).result, { code: 'REMOTE_ERROR' });
+  assert.equal(await take(session.enqueue('open', input)), 42);
+  assert.equal(rt.stats.workerStarts, 1);
+  await assert.rejects(session.dispose(), { code: 'REMOTE_ERROR' });
+  assert.equal(rt.stats.reserved.cacheBytes, 8);
+  await session.dispose();
+  assert.equal(disposals, 2);
+  assert.equal(rt.stats.workers, 0);
+  assert.equal(rt.stats.reserved.cacheBytes, 0);
 });
 
 test('receiver validates Runtime codes and remote control-message bounds', () => {

@@ -1,4 +1,5 @@
 import { parentPort, type TransferListItem, Worker, type WorkerOptions } from 'node:worker_threads';
+import { asError } from '../errors.js';
 import type { MessagePortLike, WorkerEndpoint } from '../types.js';
 
 /** Separate entry point keeps node:worker_threads out of browser bundles. */
@@ -23,15 +24,17 @@ export function nodeEndpoint(worker: Worker): WorkerEndpoint {
       return () => worker.off('message', listener);
     },
     onFailure(listener) {
+      // Uncaught Worker exceptions can be arbitrary thrown values, including null.
+      const fail = (value: unknown) => listener(asError(value));
       const exit = (code: number) => {
         if (!stopping) listener(new Error(`Worker exited unexpectedly (code ${code})`));
       };
-      worker.on('error', listener);
-      worker.on('messageerror', listener);
+      worker.on('error', fail);
+      worker.on('messageerror', fail);
       worker.on('exit', exit);
       return () => {
-        worker.off('error', listener);
-        worker.off('messageerror', listener);
+        worker.off('error', fail);
+        worker.off('messageerror', fail);
         worker.off('exit', exit);
       };
     },

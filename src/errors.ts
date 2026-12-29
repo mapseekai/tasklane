@@ -51,18 +51,24 @@ export class RuntimeError extends Error {
 }
 
 export function asError(value: unknown): Error {
-  return value instanceof Error ? value : new Error(String(value));
+  try {
+    return value instanceof Error ? value : new Error(String(value));
+  } catch {
+    // Even instanceof can throw for a revoked Proxy. Cleanup still needs an Error.
+    return new Error('Unknown error', { cause: value });
+  }
+}
+
+export function errorMessage(value: unknown, fallback = 'Unknown error'): string {
+  try {
+    return String(value instanceof Error ? value.message : value);
+  } catch {
+    return fallback;
+  }
 }
 
 export function aborted(reason?: unknown): RuntimeError {
-  let message = 'Task cancelled';
-  if (reason !== undefined) {
-    try {
-      message = String(reason instanceof Error ? reason.message : reason);
-    } catch {
-      // A throwing accessor or conversion must not interrupt cancellation.
-    }
-  }
+  const message = reason === undefined ? 'Task cancelled' : errorMessage(reason, 'Task cancelled');
   return new RuntimeError('ABORTED', message, { cause: reason });
 }
 

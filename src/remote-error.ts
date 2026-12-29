@@ -67,10 +67,7 @@ function details(value: unknown): ErrorDetail {
 
 export function encodeError(value: unknown): WireError {
   const result: WireError = {
-    code:
-      value instanceof RuntimeError && ERROR_CODES.includes(value.code)
-        ? value.code
-        : 'REMOTE_ERROR',
+    code: 'REMOTE_ERROR',
     name: 'Error',
     message: 'Remote task failed',
   };
@@ -81,14 +78,15 @@ export function encodeError(value: unknown): WireError {
     if (raw.length > limit) result.truncated = true;
     Object.assign(result, { [key]: raw.slice(0, limit) });
   }
-  const data = field(value, 'details');
-  if (data !== undefined) {
-    try {
-      result.details = details(data);
-    } catch {
+  // Proxy traps can also throw during instanceof and own-property checks.
+  try {
+    if (value instanceof RuntimeError)
+      result.code = ERROR_CODES.find((code) => code === result.remoteCode) ?? 'REMOTE_ERROR';
+    const data = field(value, 'details');
+    if (data !== undefined) result.details = details(data);
+    else if (value && typeof value === 'object' && Object.hasOwn(value, 'details'))
       result.detailsOmitted = true;
-    }
-  } else if (value && typeof value === 'object' && Object.hasOwn(value, 'details')) {
+  } catch {
     result.detailsOmitted = true;
   }
   return result;

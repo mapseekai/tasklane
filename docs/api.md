@@ -220,6 +220,7 @@ interface TaskHandle<T> {
 
 - **`state`**：`'queued' | 'preparing' | 'prepared' | 'starting' | 'running' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled'`。
 - **`result`**：兑现 `ResultLease<T>` 或拒绝错误。
+- 本地准备失败时，`result` 保留抛出的普通 `Error` 实例。若抛出的值无法转换成文本，运行时用带原始 `cause` 的 `Error` 拒绝任务。Worker 端无法读取的错误元数据会被省略，普通业务失败仍返回 `REMOTE_ERROR`。
 - **`cancel(reason?)`** 请求取消。取消生效时，`result` 以 `ABORTED` 拒绝，原始原因保留在错误的 `cause` 中。无法读取原因文本时使用默认消息。
 - **`settled`**：在物理生命周期结束后兑现，不表达业务成功或失败。
 - **`timing`**：`queueMs`、`startupMs`、`prepareMs`、`roundTripMs`、`workerMs`、`totalMs`。
@@ -362,6 +363,8 @@ return {
 ```
 
 `transferBuffers()` 接受 `ArrayBuffer` 与覆盖完整 backing store 的 TypedArray，自动去重。
+
+返回准备结果前请构造好 `payload` 和完整的 `transfer` 列表。运行时在读取 `payload` 前复制一次列表。不要依赖 `payload` 的 getter 补填或替换待转移的缓冲区。
 
 ```ts
 binaryByteLength(value, limits); // 唯一二进制 backing store 字节数

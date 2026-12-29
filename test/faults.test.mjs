@@ -152,6 +152,28 @@ test('failed termination quarantines rather than pretending completion', async (
   assert.equal(rt.stats.reserved.cacheBytes, 16);
   await assert.rejects(rt.dispose(), /quarantined/);
 });
+test('unreadable startup failures retire the Worker and release its cache reservation', async (t) => {
+  const unreadable = Object.defineProperty(new Error(), 'message', {
+    get() {
+      throw Error('unreadable');
+    },
+  });
+  for (const reason of [Object.create(null), unreadable]) {
+    const { rt } = fake(t, (endpoint) => ({
+      ...endpoint,
+      onMessage() {
+        throw reason;
+      },
+    }));
+    const task = rt.createScope().enqueue('ping', options(1));
+    await assert.rejects(task.result, { code: 'WORKER_FAILED' });
+    await task.settled;
+    await until(() => rt.stats.workers === 0);
+    assert.equal(rt.stats.workerTerminations, 1);
+    assert.equal(rt.stats.reserved.cacheBytes, 0);
+  }
+});
+
 test('startup handshake timeout never prepares input', async () => {
   const link = createLoopback();
   let prepared = false;

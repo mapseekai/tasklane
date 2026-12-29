@@ -1,7 +1,14 @@
 import { integer, RuntimeError } from './errors.js';
 import { iterateResults, type ResultIterator } from './iterate-results.js';
 import type { WorkerSession } from './runtime/runtime.js';
-import type { Catalog, PreparedInput, SessionTaskOptions, TaskHandle, TaskName } from './types.js';
+import type {
+  Catalog,
+  CommonTaskInput,
+  PreparedInput,
+  SessionTaskOptions,
+  TaskHandle,
+  TaskName,
+} from './types.js';
 
 export type ChunkDescriptor = { done: true } | { done: false; token: string; outputBytes: number };
 export type PendingChunk = Extract<ChunkDescriptor, { done: false }>;
@@ -15,7 +22,7 @@ export interface SizedResultOptions<T extends Catalog<T>, K extends TaskName<T>>
   prepare(
     chunk: Readonly<PendingChunk>,
     context: { signal: AbortSignal },
-  ): PreparedInput<T[K]['input']>;
+  ): PreparedInput<CommonTaskInput<T, K>>;
   taskOptions?: Omit<
     SessionTaskOptions<T[K]['input']>,
     'prepare' | 'budget' | 'signal' | 'discardResult'

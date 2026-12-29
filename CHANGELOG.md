@@ -6,6 +6,10 @@
 - Isolate rejected progress and diagnostic callbacks without delaying progress acknowledgements.
 - Preserve cancellation and cleanup when the cancellation reason cannot be converted to text.
 - Stop dispatch and buffer transfer if reading the prepared input cancels the task.
+- Tighten TypeScript checks for dynamic task names across scopes, sessions, groups, and sized results. Generic callers may need to narrow the name or forward a matching tuple of arguments.
+- Reuse the scheduler's heap index when updating service history for groups with many blocked lanes.
+- Reuse packet and Blob measurements within a single dispatch or receive step.
+- Link packaged file-chunk documentation to the versioned examples in the source repository.
 
 ## 0.2.0 — 2026-11-01
 

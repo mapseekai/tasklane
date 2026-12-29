@@ -19,6 +19,16 @@ export interface TaskType<Input = unknown, Output = unknown> {
 export type TaskMap = Record<string, TaskType>;
 export type TaskName<T> = Extract<keyof T, string>;
 export type Catalog<T> = { [K in keyof T]: TaskType };
+
+// The indexed input supplies context for literals. Parameter inference intersects across
+// task keys without splitting a union inside an individual task's input.
+export type CommonTaskInput<T extends Catalog<T>, K extends TaskName<T>> = T[K]['input'] &
+  ({
+    [P in K]: (input: T[P]['input']) => void;
+  }[K] extends (input: infer Input) => void
+    ? Input
+    : never);
+
 export type Priority = 'interactive' | 'foreground' | 'background';
 export type Cancellation = 'cooperative' | 'discard' | 'terminate';
 export type TaskState =

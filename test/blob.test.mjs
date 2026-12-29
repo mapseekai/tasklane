@@ -98,6 +98,49 @@ test('real Node Worker preserves File results and enforces both logical limits',
   }
 });
 
+test('a result measures each attachment once and validates again on first consumption', async (t) => {
+  const blobs = Array.from({ length: 256 }, () => new Blob(['x']));
+  const packet = structuredClone(encodePacket([...blobs, blobs[0]]));
+  const byteLength = packetBytes(packet);
+  assert.throws(() => packetBytes(packet, 255), { code: 'BUDGET_EXCEEDED' });
+  const buffer = new ArrayBuffer(1);
+  assert.throws(() => packetBytes({ ...packet, buffers: [buffer, buffer] }, 255), {
+    code: 'PROTOCOL_ERROR',
+  });
+  const link = createLoopback();
+  const stop = serve(link.host, { ping: () => output(null) });
+  const endpoint = {
+    ...link.endpoint,
+    onMessage(fn) {
+      return link.endpoint.onMessage((message) => {
+        if (message.type === 'result') fn({ ...message, value: packet, byteLength });
+        else fn(message);
+      });
+    },
+  };
+  const rt = createWorkerRuntime({ pools: { cpu: { size: 1, factory: () => endpoint } } });
+  const size = t.mock.getter(Blob.prototype, 'size');
+  try {
+    const lease = await rt.createScope().enqueue(
+      'ping',
+      options(null, {
+        budget: { inputBytes: 0, scratchBytes: 0, outputBytes: byteLength },
+        blobLimits: { inputBytes: 0, outputBytes: 256 },
+      }),
+    ).result;
+    try {
+      assert.equal(size.mock.callCount(), 256);
+      assert.equal(lease.value[0], lease.value[256]);
+      assert.equal(size.mock.callCount(), 512);
+    } finally {
+      lease.release();
+    }
+  } finally {
+    await rt.dispose();
+    stop();
+  }
+});
+
 test('forged output attachments are checked again at the runtime boundary', async () => {
   const link = createLoopback();
   const stop = serve(link.host, { ping: () => output(null) });

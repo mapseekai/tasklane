@@ -216,6 +216,71 @@ test('scheduler ageing promotes background while retaining FIFO within each grou
   );
 });
 
+test('scheduler restores skipped lanes on errors and only charges selected groups', () => {
+  for (const policy of ['strict', 'ageing']) {
+    const scheduler = new Scheduler(10, 16, policy);
+    const jobs = Array.from({ length: 5 }, (_, order) => ({
+      groupKey: order === 4 ? 'other' : 'same',
+      laneKey: String(order),
+      order,
+      enqueuedAt: 0,
+      options: { priority: 'background' },
+    }));
+    for (const job of jobs) scheduler.add(job);
+    const choose = (charge) =>
+      scheduler.select(
+        20,
+        (job) => {
+          if (job === jobs[0]) scheduler.suspend(job, ['busy']);
+          return job === jobs[2];
+        },
+        charge,
+      );
+    assert.throws(
+      () =>
+        choose(() => {
+          throw new Error('charge failed');
+        }),
+      /charge failed/,
+    );
+    assert.equal(
+      choose(() => false),
+      jobs[2],
+    );
+    assert.equal(
+      scheduler.select(
+        20,
+        () => true,
+        () => false,
+      ),
+      jobs[1],
+    );
+    assert.equal(
+      choose(() => true),
+      jobs[2],
+    );
+    scheduler.remove(jobs[2]);
+    assert.equal(
+      scheduler.select(20, () => true),
+      jobs[4],
+    );
+    scheduler.remove(jobs[4]);
+    assert.equal(scheduler.stats.blockedBuckets, 1);
+    scheduler.wake('busy');
+    for (const i of [0, 1, 3]) {
+      assert.equal(
+        scheduler.select(20, () => true),
+        jobs[i],
+      );
+      scheduler.remove(jobs[i]);
+    }
+    assert.equal(
+      scheduler.select(20, () => true),
+      undefined,
+    );
+  }
+});
+
 test('blocked session lane does not hide a runnable pool in the same group', () => {
   const scheduler = new Scheduler(1000);
   const a = {

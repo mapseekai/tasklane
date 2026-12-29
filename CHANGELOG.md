@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Tighten TypeScript checks for dynamic task names across scopes, sessions, groups, and sized results. Generic callers may need to narrow the name or forward a matching tuple of arguments.
+- Reuse the scheduler's heap index when updating service history for groups with many blocked lanes.
+- Reuse packet and Blob measurements within a single dispatch or receive step.
+- Link packaged file-chunk documentation to the versioned examples in the source repository.
+
 ## 0.2.0 — 2026-11-01
 
 - Promote 0.2.0-beta.2 to the first stable 0.2.0 release; no runtime behavior changes since beta.2.

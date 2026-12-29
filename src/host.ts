@@ -1,7 +1,7 @@
 import { encodeError as wireError } from './remote-error.js';
 import { validateProgress } from './progress.js';
 import { yieldTask } from './yield.js';
-import { decodePacket, packetBytes, packetBlobBytes, validateBlobTransfers } from './packet.js';
+import { decodePacket, validateBlobTransfers } from './packet.js';
 import { encodeOutput } from './prepared-output.js';
 import { ScratchArena } from './resources/scratch.js';
 import { aborted, integer, required, RuntimeError } from './errors.js';
@@ -225,12 +225,12 @@ export function serve<T extends Catalog<T> = TaskMap>(
         throw new RuntimeError('PROTOCOL_ERROR', 'Handler must return output(value, transfer)');
       }
       validateBlobTransfers(result.transfer);
-      const value = encodeOutput(result, request.maxOutputBytes, request.maxOutputBlobBytes);
-      const byteLength = packetBytes(value);
-      if (
-        byteLength > request.maxOutputBytes ||
-        packetBlobBytes(value) > request.maxOutputBlobBytes
-      ) {
+      const {
+        packet: value,
+        bytes: byteLength,
+        blobBytes,
+      } = encodeOutput(result, request.maxOutputBytes, request.maxOutputBlobBytes);
+      if (byteLength > request.maxOutputBytes || blobBytes > request.maxOutputBlobBytes) {
         throw new RuntimeError('BUDGET_EXCEEDED', 'Result exceeds reserved outputBytes');
       }
       if (!disposed) {

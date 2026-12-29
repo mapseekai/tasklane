@@ -84,8 +84,15 @@ function scalarBytes(value: unknown): number {
   return failure('Unsupported packet scalar');
 }
 
-/** Shallow wire validation: never walks a received application object graph. */
-export function packetBytes(raw: unknown): number {
+/** Byte counts are valid for one synchronous boundary only. */
+export interface MeasuredPacket {
+  packet: Packet;
+  bytes: number;
+  blobBytes: number;
+}
+
+/** Validates the wire tables without walking the application object graph. */
+function inspectPacket(raw: unknown): number | MeasuredPacket {
   if (!raw || typeof raw !== 'object') return failure('Missing packet');
   const packet = raw as Packet;
   if (packet.kind === 'scalar') return scalarBytes(packet.value);
@@ -107,10 +114,11 @@ export function packetBytes(raw: unknown): number {
   let bytes = packet.metadata.length * 2;
   if (bytes > MAX_METADATA)
     throw new RuntimeError('BUDGET_EXCEEDED', 'Packet metadata exceeds limit');
-  packetBlobBytes(packet);
+  const blobBytes = packetBlobBytes(packet);
   for (const blob of packet.blobs) bytes += 64 + blobType(blob).length * 2;
   if (bytes > MAX_METADATA)
     throw new RuntimeError('BUDGET_EXCEEDED', 'Packet attachment metadata exceeds limit');
+  if (!packet.buffers.length) return { packet, bytes, blobBytes };
   const seen = new Set<BufferStore>();
   for (const buffer of packet.buffers) {
     if (!isBuffer(buffer) || seen.has(buffer)) return failure('Invalid or duplicate backing store');
@@ -118,7 +126,24 @@ export function packetBytes(raw: unknown): number {
     bytes += bufferBytes(buffer);
     integer(bytes, 'packet bytes');
   }
-  return bytes;
+  return { packet, bytes, blobBytes };
+}
+
+/** Keep the scalar and binary receive paths allocation-free for the byte counts. */
+export function packetBytes(
+  raw: unknown,
+  maxBlobBytes = Number.MAX_SAFE_INTEGER,
+  blobLimitName = 'blobLimits',
+): number {
+  const size = inspectPacket(raw);
+  if (typeof size === 'number') return size;
+  checkBlobLimit(size.blobBytes, maxBlobBytes, blobLimitName);
+  return size.bytes;
+}
+
+export function measurePacket(packet: Packet): MeasuredPacket {
+  const size = inspectPacket(packet);
+  return typeof size === 'number' ? { packet, bytes: size, blobBytes: 0 } : size;
 }
 
 /** Blob/File are cloneable attachments, never transferable ownership. */
@@ -132,6 +157,7 @@ export function packetBlobBytes(packet: Packet): number {
   if (packet.kind !== 'graph') return 0;
   if (!Array.isArray(packet.blobs) || packet.blobs.length > MAX_BLOBS)
     return failure('Invalid blob table');
+  if (!packet.blobs.length) return 0;
   const seen = new Set<Blob>();
   let bytes = 0;
   for (const blob of packet.blobs) {
@@ -158,13 +184,24 @@ export function encodePacket(
   maxBlobBytes = Number.MAX_SAFE_INTEGER,
   blobLimitName = 'blobLimits',
 ): Packet {
+  return encodeMeasuredPacket(value, limit, maxBlobBytes, blobLimitName).packet;
+}
+
+/** Returns the encoded packet and its counts for immediate dispatch. */
+export function encodeMeasuredPacket(
+  value: unknown,
+  limit = Number.MAX_SAFE_INTEGER,
+  maxBlobBytes = Number.MAX_SAFE_INTEGER,
+  blobLimitName = 'blobLimits',
+): MeasuredPacket {
   integer(limit, 'packet limit');
   integer(maxBlobBytes, 'blob limit');
-  const check = (packet: Packet): Packet => {
-    if (packetBytes(packet) > limit)
+  const check = (packet: Packet): MeasuredPacket => {
+    const measured = measurePacket(packet);
+    if (measured.bytes > limit)
       throw new RuntimeError('BUDGET_EXCEEDED', 'Packet exceeds reserved bytes');
-    checkBlobLimit(packetBlobBytes(packet), maxBlobBytes, blobLimitName);
-    return packet;
+    checkBlobLimit(measured.blobBytes, maxBlobBytes, blobLimitName);
+    return measured;
   };
   if (value === null || typeof value !== 'object')
     return check({ kind: 'scalar', value: value as Extract<Packet, { kind: 'scalar' }>['value'] });
@@ -250,10 +287,12 @@ export function encodePacket(
     } else if (isBlob(item)) {
       if (blobs.length >= MAX_BLOBS)
         throw new RuntimeError('BUDGET_EXCEEDED', 'Too many blob attachments');
-      logicalBlobBytes += blobSize(item);
+      const size = blobSize(item);
+      logicalBlobBytes += size;
       integer(logicalBlobBytes, 'blob bytes');
       checkBlobLimit(logicalBlobBytes, maxBlobBytes, blobLimitName);
-      charge(64 + blobType(item).length * 2);
+      const type = blobType(item);
+      charge(64 + type.length * 2);
       node = { type: 'blob', blob: blobs.length };
       if (typeof File !== 'undefined' && item instanceof File) {
         const name = Object.getOwnPropertyDescriptor(File.prototype, 'name')!.get!.call(
@@ -264,7 +303,7 @@ export function encodePacket(
         node = { type: 'file', blob: blobs.length, name, lastModified };
       }
       // Normalize File to Blob: Node's structured clone does not preserve File metadata.
-      blobs.push(Blob.prototype.slice.call(item, 0, blobSize(item), blobType(item)) as Blob);
+      blobs.push(Blob.prototype.slice.call(item, 0, size, type) as Blob);
     } else if (item instanceof Map) {
       if (intrinsic(Map.prototype, 'size', item) * 2 > MAX_EDGES - edges)
         throw new RuntimeError('BUDGET_EXCEEDED', 'Too many map entries');
@@ -448,5 +487,5 @@ export function decodePacket(packet: Packet): unknown {
   return read(graph.root);
 }
 export function packetByteLength(value: unknown): number {
-  return packetBytes(encodePacket(value));
+  return encodeMeasuredPacket(value).bytes;
 }

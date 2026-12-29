@@ -1,5 +1,12 @@
 import type { TaskOutput } from './host.js';
-import { decodePacket, encodePacket, packetBytes, type Packet } from './packet.js';
+import {
+  decodePacket,
+  encodeMeasuredPacket,
+  encodePacket,
+  measurePacket,
+  type MeasuredPacket,
+  type Packet,
+} from './packet.js';
 import { RuntimeError } from './errors.js';
 
 // Private association: callers cannot forge a packet or mutate its encoded metadata.
@@ -24,15 +31,18 @@ export function prepareOutput<T>(result: TaskOutput<T>, limit: number): TaskOutp
   return prepared;
 }
 
+/** Rechecks an earlier snapshot or encodes and measures a fresh result. */
 export function encodeOutput(
   result: TaskOutput<unknown>,
   limit: number,
   blobLimit: number,
-): Packet {
+): MeasuredPacket {
   const prepared = packets.get(result);
-  if (!prepared) return encodePacket(result.value, limit, blobLimit, 'blobLimits.outputBytes');
+  if (!prepared)
+    return encodeMeasuredPacket(result.value, limit, blobLimit, 'blobLimits.outputBytes');
   // Resizable backing buffers can change while plan disposal is awaited.
-  if (packetBytes(prepared.packet) > Math.min(limit, prepared.limit))
+  const measured = measurePacket(prepared.packet);
+  if (measured.bytes > Math.min(limit, prepared.limit))
     throw new RuntimeError('BUDGET_EXCEEDED', 'Prepared output exceeds its announced bytes');
-  return prepared.packet;
+  return measured;
 }

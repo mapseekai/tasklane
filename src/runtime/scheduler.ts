@@ -237,26 +237,28 @@ export class Scheduler<T extends ScheduledJob> {
       this.offer(next);
       if (next.rank) this.promoteAt(event.job, event.at + this.ageingMs);
     }
-    const skipped: Bucket<T>[] = [];
+    const removed: Bucket<T>[] = [];
     try {
       while (this.ready.first) {
         const bucket = this.ready.first;
         this.ready.remove(bucket);
-        skipped.push(bucket);
+        removed.push(bucket);
         const job = bucket.jobs.first!;
         this.checks++;
         if (!eligible(job)) continue;
         if (!charge(job)) return job;
-        // Update every bucket of this group before the next selection.
-        for (const b of bucket.group.buckets.values()) this.ready.remove(b);
+        // Only siblings still in the heap need to be removed before changing their sort key.
+        for (const sibling of bucket.group.buckets.values()) {
+          if (!this.ready.has(sibling)) continue;
+          this.ready.remove(sibling);
+          removed.push(sibling);
+        }
         bucket.group.served = ++this.clock;
-        for (const b of bucket.group.buckets.values())
-          if (b.jobs.first && !skipped.includes(b)) this.offer(b);
         return job;
       }
       return undefined;
     } finally {
-      for (const bucket of skipped) this.offer(bucket);
+      for (const bucket of removed) this.offer(bucket);
     }
   }
   releaseScope(prefix: string): void {

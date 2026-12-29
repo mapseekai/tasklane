@@ -109,6 +109,32 @@ const value = await runtime.withScope('temporary', async (scope) => {
 
 ## 5. 任务提交
 
+### 动态任务名与输入类型
+
+使用任务目录时，Scope、Session 和 SessionGroup 的 `enqueue`、`enqueuePrepared` 都会检查任务名与输入是否匹配。传入联合类型的任务名时，输入必须适用于每个候选任务。单个任务仍可接受自己的联合输入类型。
+
+如果泛型转发器把任务名和选项分开传递，`Tasks[K]['input']` 在 `K` 为联合类型时可能过宽。可以先收窄任务名，或将每个任务名和对应选项组成元组再转发。
+
+```ts
+import type { RuntimeScope, TaskOptions } from '@mapseekai/tasklane';
+
+type Tasks = {
+  ping: { input: string; output: number };
+  convert: { input: Float64Array; output: Float32Array };
+};
+type Submission = {
+  [K in keyof Tasks]: [name: K, options: TaskOptions<Tasks[K]['input']>];
+}[keyof Tasks];
+
+function submit(scope: RuntimeScope<Tasks>, ...args: Submission) {
+  return scope.enqueue(...args);
+}
+```
+
+异步准备使用 `PreparedTaskOptions`。分块读取的 `iterateSizedResults` 也要求 `prepare` 的输入适用于 `task` 指定的所有候选任务。
+
+带字符串索引的目录仍会检查显式声明的任务名。如果名称已扩大为 `string`，编译器只能按索引签名检查。JavaScript 调用方也需自行保证输入正确。
+
 ### scope.enqueue
 
 ```ts

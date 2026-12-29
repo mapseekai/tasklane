@@ -1,10 +1,8 @@
 import { decodeError } from '../remote-error.js';
 import { validateProgress } from '../progress.js';
 import {
-  checkBlobLimit,
-  encodePacket,
+  encodeMeasuredPacket,
   packetBytes,
-  packetBlobBytes,
   validateBlobTransfers,
   type Packet,
 } from '../packet.js';
@@ -47,6 +45,7 @@ import type {
   ResourceLease,
   ResourceReservations,
   Catalog,
+  CommonTaskInput,
   PoolOptions,
   PreparedInput,
   PreparedTaskOptions,
@@ -69,6 +68,39 @@ import { type Deferred, deferred } from './deferred.js';
 import { Scheduler } from './scheduler.js';
 
 type Timer = ReturnType<typeof setTimeout>;
+
+// A union of pairs retains the correlation when callers forward a dynamic submission.
+interface SubmissionOptions<Input> {
+  scope: TaskOptions<Input>;
+  preparedScope: PreparedTaskOptions<Input>;
+  session: SessionTaskOptions<Input>;
+  preparedSession: SessionPreparedTaskOptions<Input>;
+  group: Omit<TaskOptions<Input>, 'pool'>;
+  preparedGroup: Omit<PreparedTaskOptions<Input>, 'pool'>;
+}
+// Index signatures are not discriminants and would swallow the declared task names.
+type DeclaredTaskName<T> = keyof {
+  [P in keyof T as Record<never, never> extends Record<P, unknown> ? never : P]: T[P];
+} &
+  TaskName<T>;
+// A generic key can still be safe when all its possible tasks accept the supplied input.
+type AcceptingTaskName<T extends Catalog<T>, Input> = {
+  [P in DeclaredTaskName<T>]: [Input] extends [T[P]['input']] ? P : never;
+}[DeclaredTaskName<T>];
+type ForwardedSubmission<
+  T extends Catalog<T>,
+  K extends TaskName<T>,
+  Input,
+  Mode extends keyof SubmissionOptions<unknown>,
+> = [DeclaredTaskName<T>] extends [never]
+  ? [name: K, options: SubmissionOptions<CommonTaskInput<T, K>>[Mode]]
+  :
+      | [name: K & AcceptingTaskName<T, Input>, options: SubmissionOptions<Input>[Mode]]
+      | ({
+          [P in DeclaredTaskName<T>]: [name: P, options: SubmissionOptions<T[P]['input']>[Mode]];
+        }[DeclaredTaskName<T>] &
+          [name: K, options: unknown]);
+
 interface Pool {
   options: Required<Omit<PoolOptions, 'adaptive'>> & { adaptive?: Required<AdaptivePoolOptions> };
   capacity: number;
@@ -2093,15 +2125,12 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
       if (slot.state !== 'ready')
         throw new RuntimeError('WORKER_FAILED', 'Worker was lost during input preparation');
       validateBlobTransfers(prepared.transfer);
-      const payload = encodePacket(
+      const { packet: payload, bytes } = encodeMeasuredPacket(
         prepared.payload,
         job.options.budget.inputBytes,
         job.options.blobLimits!.inputBytes,
         'blobLimits.inputBytes',
       );
-      const bytes = packetBytes(payload);
-      if (bytes > job.options.budget.inputBytes)
-        throw new RuntimeError('BUDGET_EXCEEDED', 'Prepared input exceeds reserved inputBytes');
       job.state = 'running';
       job.phase = 'execute';
       job.postedAt = performance.now();
@@ -2360,9 +2389,9 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
     job.timing.roundTripMs = performance.now() - required(job.postedAt, 'Dispatch timestamp');
     if (message.type === 'result') {
       try {
-        const bytes = packetBytes(message.value);
-        checkBlobLimit(
-          packetBlobBytes(message.value),
+        const value = message.value;
+        const bytes = packetBytes(
+          value,
           job.options.blobLimits!.outputBytes,
           'blobLimits.outputBytes',
         );
@@ -2371,7 +2400,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
             'BUDGET_EXCEEDED',
             'Worker result violates its reserved output budget',
           );
-        this.finish(job, { value: message.value, bytes });
+        this.finish(job, { value, bytes });
       } catch (error) {
         void this.retire(slot, asError(error));
       }
@@ -2750,10 +2779,24 @@ export class RuntimeScope<T extends Catalog<T> = TaskMap> {
   }
   enqueue<K extends TaskName<T>>(
     name: K,
+    options: TaskOptions<CommonTaskInput<T, K>>,
+  ): TaskHandle<T[K]['output']>;
+  enqueue<K extends TaskName<T>, const Input = unknown>(
+    ...args: ForwardedSubmission<T, K, Input, 'scope'>
+  ): TaskHandle<T[K]['output']>;
+  enqueue<K extends TaskName<T>>(
+    name: K,
     options: TaskOptions<T[K]['input']>,
   ): TaskHandle<T[K]['output']> {
     return this.runtime._enqueue(this.record, name, options);
   }
+  enqueuePrepared<K extends TaskName<T>>(
+    name: K,
+    options: PreparedTaskOptions<CommonTaskInput<T, K>>,
+  ): TaskHandle<T[K]['output']>;
+  enqueuePrepared<K extends TaskName<T>, const Input = unknown>(
+    ...args: ForwardedSubmission<T, K, Input, 'preparedScope'>
+  ): TaskHandle<T[K]['output']>;
   enqueuePrepared<K extends TaskName<T>>(
     name: K,
     options: PreparedTaskOptions<T[K]['input']>,
@@ -2810,6 +2853,13 @@ export class WorkerSession<T extends Catalog<T> = TaskMap> {
   }
   enqueue<K extends TaskName<T>>(
     name: K,
+    options: SessionTaskOptions<CommonTaskInput<T, K>>,
+  ): TaskHandle<T[K]['output']>;
+  enqueue<K extends TaskName<T>, const Input = unknown>(
+    ...args: ForwardedSubmission<T, K, Input, 'session'>
+  ): TaskHandle<T[K]['output']>;
+  enqueue<K extends TaskName<T>>(
+    name: K,
     options: SessionTaskOptions<T[K]['input']>,
   ): TaskHandle<T[K]['output']> {
     return this.runtime._enqueue(
@@ -2819,6 +2869,13 @@ export class WorkerSession<T extends Catalog<T> = TaskMap> {
       this.record,
     );
   }
+  enqueuePrepared<K extends TaskName<T>>(
+    name: K,
+    options: SessionPreparedTaskOptions<CommonTaskInput<T, K>>,
+  ): TaskHandle<T[K]['output']>;
+  enqueuePrepared<K extends TaskName<T>, const Input = unknown>(
+    ...args: ForwardedSubmission<T, K, Input, 'preparedSession'>
+  ): TaskHandle<T[K]['output']>;
   enqueuePrepared<K extends TaskName<T>>(
     name: K,
     options: SessionPreparedTaskOptions<T[K]['input']>,
@@ -2845,6 +2902,13 @@ export class SessionGroup<T extends Catalog<T> = TaskMap> {
   ) {}
   enqueue<K extends TaskName<T>>(
     name: K,
+    options: Omit<TaskOptions<CommonTaskInput<T, K>>, 'pool'>,
+  ): TaskHandle<T[K]['output']>;
+  enqueue<K extends TaskName<T>, const Input = unknown>(
+    ...args: ForwardedSubmission<T, K, Input, 'group'>
+  ): TaskHandle<T[K]['output']>;
+  enqueue<K extends TaskName<T>>(
+    name: K,
     options: Omit<TaskOptions<T[K]['input']>, 'pool'>,
   ): TaskHandle<T[K]['output']> {
     return this.runtime._enqueue(
@@ -2860,6 +2924,13 @@ export class SessionGroup<T extends Catalog<T> = TaskMap> {
       this.sessions,
     );
   }
+  enqueuePrepared<K extends TaskName<T>>(
+    name: K,
+    options: Omit<PreparedTaskOptions<CommonTaskInput<T, K>>, 'pool'>,
+  ): TaskHandle<T[K]['output']>;
+  enqueuePrepared<K extends TaskName<T>, const Input = unknown>(
+    ...args: ForwardedSubmission<T, K, Input, 'preparedGroup'>
+  ): TaskHandle<T[K]['output']>;
   enqueuePrepared<K extends TaskName<T>>(
     name: K,
     options: Omit<PreparedTaskOptions<T[K]['input']>, 'pool'>,

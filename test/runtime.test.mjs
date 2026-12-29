@@ -314,6 +314,52 @@ for (const method of ['enqueue', 'enqueuePrepared']) {
     assert.equal(rt.stats.cancelled, 3);
     assert.equal(rt.stats.workerTerminations, 0);
   });
+
+  test(`${method} keeps ownership if encoding a graph cancels the task`, async (t) => {
+    const rt = owned(t, { maxResultLeases: 1 });
+    const scope = rt.createScope();
+    const controller = new AbortController();
+    const reason = Object.create(null);
+    const buffer = new ArrayBuffer(4);
+    const value = { buffer, blob: new Blob(['x']) };
+    const payload = new Proxy(value, {
+      ownKeys(target) {
+        controller.abort(reason);
+        return Reflect.ownKeys(target);
+      },
+    });
+    const blobLimits = { inputBytes: 1, outputBytes: 1 };
+    const prepare = () => ({ payload, transfer: [buffer] });
+    const task = scope[method]('ping', {
+      ...options(null, { blobLimits, cancellation: 'terminate', signal: controller.signal }),
+      prepare,
+      preparationScratchBytes: 0,
+      prepareAsync: async () => prepare(),
+    });
+    await assert.rejects(
+      task.result,
+      (error) => error.code === 'ABORTED' && error.cause === reason,
+    );
+    await task.settled;
+    assert.equal(buffer.byteLength, 4);
+    assert.equal(rt.stats.inputBytes, 0);
+    assert.equal(rt.stats.cancelled, 1);
+    assert.equal(rt.stats.reserved.inputBytes, 0);
+    assert.equal(rt.stats.reserved.outputBytes, 0);
+
+    const next = scope.enqueue(
+      'ping',
+      options(null, {
+        blobLimits,
+        prepare: () => ({ payload: value, transfer: [buffer] }),
+      }),
+    );
+    const result = await take(next);
+    assert.equal(buffer.byteLength, 0);
+    assert.equal(result.value.buffer.byteLength, 4);
+    assert.equal(await result.value.blob.text(), 'x');
+    assert.equal(rt.stats.leases, 0);
+  });
 }
 test('logical cancellation does not free a physically busy worker', async (t) => {
   const rt = owned(t, { maxActiveTasks: 1 });
@@ -372,6 +418,181 @@ test('hard cancellation terminates non-interruptible computation and respawns', 
   assert.equal((await take(s.enqueue('ping', options(1)))).value, 1);
   assert.equal(rt.stats.workerStarts, 2);
 });
+for (const [phase, recovery] of [
+  ['preparing'],
+  ['prepared'],
+  ['prepared', 'wait'],
+  ['prepared', 'immediate'],
+]) {
+  for (const trigger of ['abort listener', 'reason conversion']) {
+    const suffix = recovery ? ` with ${recovery} Session recovery` : '';
+    test(`nested hard cancellation from ${trigger} preserves the ${phase} task${suffix}`, async (t) => {
+      const rt = runtime({ maxWorkers: 1 });
+      const gate = Promise.withResolvers();
+      t.after(() => {
+        gate.resolve();
+        return rt.dispose();
+      });
+      const scope = rt.createScope();
+      const session = await scope.acquireSession('cpu');
+      // Either a sibling finishing or a lease release wakes the blocked lane before reentry.
+      const lease =
+        recovery === 'immediate' ? await session.enqueue('ping', options(0)).result : null;
+      const active = session.enqueue('wait', options({ ms: 5000 }, { cancellation: 'terminate' }));
+      await until(() => active.state === 'running');
+
+      let replacement;
+      const cancelActive = () => {
+        active.cancel();
+        lease?.release();
+        if (recovery) replacement = scope.acquireSession('cpu', { mode: recovery });
+      };
+      let preparationSignal;
+      const pending = session.enqueuePrepared('ping', {
+        budget: { inputBytes: 8, scratchBytes: 0, outputBytes: 8 },
+        preparationScratchBytes: 16,
+        prepareAsync: async ({ signal }) => {
+          preparationSignal = signal;
+          if (trigger === 'abort listener') signal.addEventListener('abort', cancelActive);
+          if (phase === 'preparing') await gate.promise;
+          return { payload: 1 };
+        },
+      });
+      await until(() => pending.state === phase);
+      const sibling = lease ? null : session.enqueue('ping', options(2));
+      const reason = {
+        toString() {
+          if (trigger === 'reason conversion') cancelActive();
+          return 'stop';
+        },
+      };
+      const events = [];
+      void pending.result.catch(() => events.push('result'));
+      void pending.settled.then(() => events.push('settled'));
+      pending.cancel(reason);
+
+      await assert.rejects(pending.result, (error) => {
+        assert.equal(error.code, 'ABORTED');
+        assert.equal(error.cause, reason);
+        assert.equal(preparationSignal.reason, error);
+        return true;
+      });
+      await assert.rejects(active.result, { code: 'ABORTED' });
+      if (sibling) await assert.rejects(sibling.result, { code: 'SESSION_LOST' });
+      if (recovery === 'immediate') {
+        await assert.rejects(replacement, { code: 'CAPACITY_UNAVAILABLE' });
+      }
+      await active.settled;
+      assert.equal(session.state, 'lost');
+      if (phase === 'preparing') {
+        assert.equal(pending.state, 'cancelling');
+        assert.equal(rt.stats.reserved.scratchBytes, 16);
+        gate.resolve();
+      }
+      await pending.settled;
+      assert.equal(pending.state, 'cancelled');
+      assert.deepEqual(events, ['result', 'settled']);
+      assert.equal(rt.stats.cancelled, 2);
+      assert.equal(rt.stats.failed, sibling ? 1 : 0);
+      assert.equal(rt.stats.workerTerminations, 1);
+      assert.equal(rt.stats.queued, 0);
+      assert.equal(rt.stats.leases, 0);
+      assert.equal(rt.stats.reserved.scratchBytes, 0);
+      const next = recovery === 'wait' ? await replacement : scope;
+      assert.equal((await take(next.enqueue('ping', options(42)))).value, 42);
+      assert.equal(pending.state, 'cancelled');
+    });
+  }
+}
+
+for (const timing of ['in the abort listener', 'after rejection', 'during Session disposal']) {
+  test(`Session loss survives producer cancellation ${timing}`, async (t) => {
+    const rt = runtime({ maxWorkers: 1 });
+    const gate = Promise.withResolvers();
+    t.after(() => {
+      gate.resolve();
+      return rt.dispose();
+    });
+    const scope = rt.createScope();
+    const session = await scope.acquireSession('cpu');
+    const active = session.enqueue('wait', options({ ms: 5000 }, { cancellation: 'terminate' }));
+    await until(() => active.state === 'running');
+
+    let preparationSignal;
+    const bytes = new Uint8Array(8);
+    const pending = session.enqueuePrepared('ping', {
+      budget: { inputBytes: 8, scratchBytes: 0, outputBytes: 8 },
+      preparationScratchBytes: 16,
+      prepareAsync: async ({ signal }) => {
+        preparationSignal = signal;
+        if (timing === 'in the abort listener') {
+          signal.addEventListener('abort', () => pending.cancel('too late'));
+        }
+        await gate.promise;
+        // A late rejection may itself be unsafe to stringify.
+        if (timing === 'after rejection') throw Object.create(null);
+        return { payload: bytes, transfer: [bytes.buffer] };
+      },
+    });
+    await until(() => pending.state === 'preparing');
+    let settled = false;
+    void pending.settled.then(() => {
+      settled = true;
+    });
+
+    active.cancel();
+    const failure = await pending.result.catch((error) => error);
+    if (timing === 'after rejection') pending.cancel('too late');
+    const disposal = timing === 'during Session disposal' ? session.dispose() : undefined;
+    await assert.rejects(active.result, { code: 'ABORTED' });
+    await active.settled;
+    assert.equal(failure.code, 'SESSION_LOST');
+    assert.equal(failure, preparationSignal.reason);
+    assert.equal(settled, false);
+    assert.equal(rt.stats.reserved.scratchBytes, 16);
+
+    gate.resolve();
+    await pending.settled;
+    await disposal;
+    assert.equal(pending.state, 'failed');
+    assert.equal(rt.stats.failed, 1);
+    assert.equal(rt.stats.cancelled, 1);
+    assert.equal(rt.stats.reserved.scratchBytes, 0);
+    assert.equal(bytes.byteLength, 8);
+    assert.equal((await take(scope.enqueue('ping', options(42)))).value, 42);
+  });
+}
+
+test('Session loss during budget validation prevents registration of a new producer', async (t) => {
+  const rt = owned(t);
+  const scope = rt.createScope();
+  const session = await scope.acquireSession('cpu');
+  const active = session.enqueue('wait', options({ ms: 5000 }, { cancellation: 'terminate' }));
+  await until(() => active.state === 'running');
+
+  const budget = {
+    get inputBytes() {
+      active.cancel();
+      return 8;
+    },
+    scratchBytes: 0,
+    outputBytes: 8,
+  };
+  assert.throws(
+    () =>
+      session.enqueuePrepared('ping', {
+        budget,
+        preparationScratchBytes: 16,
+        prepareAsync: async () => assert.fail('lost Session started a producer'),
+      }),
+    { code: 'SESSION_LOST' },
+  );
+  await active.settled;
+  assert.equal(rt.stats.queued, 0);
+  assert.equal(rt.stats.reserved.scratchBytes, 0);
+  assert.equal((await take(scope.enqueue('ping', options(42)))).value, 42);
+});
+
 test('async prepare is rejected immediately and returns all credits', async (t) => {
   const rt = owned(t);
   const h = rt.createScope().enqueue(

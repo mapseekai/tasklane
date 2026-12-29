@@ -131,7 +131,9 @@ function submit(scope: RuntimeScope<Tasks>, ...args: Submission) {
 }
 ```
 
-异步准备使用 `PreparedTaskOptions`。分块读取的 `iterateSizedResults` 也要求 `prepare` 的输入适用于 `task` 指定的所有候选任务。
+对于上面的任务目录，也可以用 `Parameters<RuntimeScope<Tasks>['enqueue']>` 定义 `Submission`。将提取的元组展开传回原方法时，任务名仍须与选项匹配。异步准备可从 `enqueuePrepared` 提取参数，或使用 `PreparedTaskOptions`。
+
+分块读取的 `iterateSizedResults` 也要求 `prepare` 的输入适用于 `task` 指定的所有候选任务。
 
 带字符串索引的目录仍会检查显式声明的任务名。如果名称已扩大为 `string`，编译器只能按索引签名检查。JavaScript 调用方也需自行保证输入正确。
 
@@ -290,6 +292,8 @@ await primary.dispose();
 ```
 
 - Session 状态：`'unbound' | 'bound' | 'lost' | 'closed'`；被回收时 `session.reclaimed` 为 `true`。
+- 任务 B 正在异步准备或已准备好等待发送。若取消 B 时又硬取消了同一 Session 中运行的任务 A，B 的 `result` 仍以 `ABORTED` 拒绝并保留原始 `cause`，`settled` 后状态为 `cancelled`。即使在取消回调中同步申请新 Session，B 的终态也不会改变。其他未取消的排队任务收到 `SESSION_LOST`。
+- 若 Session 先丢失，仍在执行 `prepareAsync` 的任务会收到 `SESSION_LOST`。`signal.reason` 与 `result` 的拒绝原因是同一个错误对象。在 `abort` 监听器中或 `result` 拒绝后调用 `cancel()` 都不会改变该错误。准备回调退出后才归还额度，`settled` 后状态为 `failed`。
 - 传入 `residentBytes` 时通过 `session.resident` 管理对应 `ResourceLease`；省略时不创建。
 - `mode: 'immediate'` 容量不足时抛出 `SessionAdmissionError`（`code: 'CAPACITY_UNAVAILABLE'`，含 `pool` 与 `reasons`）。
 - 完整准入、回收顺序与 `SessionGroup` 路由规则见 [资源调度指南](resource-scheduling.md)。

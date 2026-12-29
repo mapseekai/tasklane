@@ -173,6 +173,35 @@ openScope.enqueue('extension', textOptions);
 const defaultArgs: Parameters<WorkerSession['enqueue']> = ['ping', textOptions];
 void [openPair, defaultArgs];
 
+// Extracting the public parameters must keep a tuple that can be spread back into the method.
+const single = createWorkerRuntime<Pick<Tasks, 'ping'>>({
+  pools: { cpu: { factory, size: 1 } },
+}).createScope();
+const singleSession = single.session('cpu');
+const singleGroup = single.sessionGroup([singleSession]);
+const scopeArgs: Parameters<typeof single.enqueue> = ['ping', textOptions];
+const preparedScopeArgs: Parameters<typeof single.enqueuePrepared> = ['ping', preparedText];
+const sessionArgs: Parameters<typeof singleSession.enqueue> = ['ping', textOptions];
+const preparedSessionArgs: Parameters<typeof singleSession.enqueuePrepared> = [
+  'ping',
+  preparedText,
+];
+const groupArgs: Parameters<typeof singleGroup.enqueue> = ['ping', textOptions];
+const preparedGroupArgs: Parameters<typeof singleGroup.enqueuePrepared> = ['ping', preparedText];
+const forwarded: TaskHandle<number>[] = [
+  single.enqueue(...scopeArgs),
+  single.enqueuePrepared(...preparedScopeArgs),
+  singleSession.enqueue(...sessionArgs),
+  singleSession.enqueuePrepared(...preparedSessionArgs),
+  singleGroup.enqueue(...groupArgs),
+  singleGroup.enqueuePrepared(...preparedGroupArgs),
+];
+declare const extracted: Parameters<typeof scope.enqueue>;
+const dynamicResult: TaskHandle<number | Float32Array> = scope.enqueue(...extracted);
+// @ts-expect-error Extracting the parameters must not allow a mismatched name and payload.
+const mismatched: Parameters<typeof scope.enqueue> = ['convert', textOptions];
+void [forwarded, dynamicResult, mismatched];
+
 // Inline preparation must contextually type nested literals, even for a shared input.
 type Tagged = {
   exact: { input: { kind: 's'; amount: number }; output: number };

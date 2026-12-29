@@ -96,10 +96,13 @@ type ForwardedSubmission<
   ? [name: K, options: SubmissionOptions<CommonTaskInput<T, K>>[Mode]]
   :
       | [name: K & AcceptingTaskName<T, Input>, options: SubmissionOptions<Input>[Mode]]
-      | ({
-          [P in DeclaredTaskName<T>]: [name: P, options: SubmissionOptions<T[P]['input']>[Mode]];
-        }[DeclaredTaskName<T>] &
-          [name: K, options: unknown]);
+      | {
+          // Intersect only the name so Parameters preserves spreadable tuples.
+          [P in DeclaredTaskName<T>]: [
+            name: K & P,
+            options: SubmissionOptions<T[P]['input']>[Mode],
+          ];
+        }[DeclaredTaskName<T>];
 
 interface Pool {
   options: Required<Omit<PoolOptions, 'adaptive'>> & { adaptive?: Required<AdaptivePoolOptions> };
@@ -224,6 +227,11 @@ interface Job {
 const MiB = 1024 ** 2;
 const priorities = { interactive: 0, foreground: 1, background: 2 } as const;
 let runtimeSerial = 0;
+
+// A lost Session rejects its producer immediately, but the producer still owns its credits.
+function sessionLossDuringPreparation(job: Job): RuntimeError | undefined {
+  return job.phase === 'produce' ? job.session?.lost : undefined;
+}
 
 function notifyObserver(notify: () => unknown, onError: (cause: unknown) => void): void {
   try {
@@ -1435,6 +1443,8 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
       enqueuedAt: performance.now(),
       cancelled: false,
     };
+    // Option getters can retire the Session before this job joins the loss notification loop.
+    if (session?.lost) throw session.lost;
     this.jobs.set(job.id, job);
     scope.jobs.add(job);
     this.queue.add(job);
@@ -1625,6 +1635,8 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
             };
             if (candidate.phase !== 'queue' && candidate.phase !== 'prepared')
               return block(`prepare:${candidate.id}`);
+            // Reason conversion or an abort listener can reenter drain before cancel finishes.
+            if (candidate.cancelled) return false;
             const producing = !!candidate.preparation && !candidate.reserved;
             const interactive = candidate.options.priority === 'interactive';
             if (
@@ -2064,8 +2076,9 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         job.phase = 'prepared';
         job.state = 'prepared';
       } catch (error) {
-        // A producer can rethrow the external abort reason, already handled by cancel().
-        this.finish(job, undefined, job.cancelled ? undefined : asError(error));
+        // A late producer rejection cannot replace an earlier cancellation or Session loss.
+        const failure = job.cancelled ? undefined : (job.session?.lost ?? asError(error));
+        this.finish(job, undefined, failure);
       } finally {
         clearTimeout(job.preparationTimer);
         job.timing.prepareMs = performance.now() - started;
@@ -2431,7 +2444,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
     }
   }
   private cancel(job: Job, reason?: unknown): void {
-    if (job.phase === 'done' || job.cancelled) return;
+    if (job.phase === 'done' || job.cancelled || sessionLossDuringPreparation(job)) return;
     job.cancelled = true;
     const error = aborted(reason);
     job.controller.abort(error);
@@ -2481,6 +2494,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
   }
   private finish(job: Job, result?: { value: Packet; bytes: number }, error?: Error): void {
     if (job.phase === 'done') return;
+    const lostDuringPreparation = sessionLossDuringPreparation(job);
     job.phase = 'done';
     if (this.reservation === job) this.reservation = undefined;
     clearTimeout(job.queueTimer);
@@ -2514,7 +2528,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
       this.armIdle(slot);
     }
     job.timing.totalMs = performance.now() - job.enqueuedAt;
-    if (job.cancelled || job.scope.closed || job.session?.closed) {
+    if (job.cancelled || (!lostDuringPreparation && (job.scope.closed || job.session?.closed))) {
       job.state = 'cancelled';
       this.counters.cancelled++;
       if (!job.cancelled) job.result.reject(aborted(error));
@@ -2690,18 +2704,19 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
     }
     slot.subscriptions = [];
     slot.ready.reject(reason);
-    if (slot.session && !slot.session.closed) {
+    if (slot.session && !slot.session.closed && !slot.session.lost) {
       slot.session.lost = new RuntimeError(
         'SESSION_LOST',
         'Session worker was lost; create a new session',
         { cause: reason },
       );
       for (const pending of slot.session.scope.jobs) {
-        if (pending.session !== slot.session) continue;
+        // Reason conversion and abort listeners can reenter retire() before cancel() returns.
+        if (pending.session !== slot.session || pending.cancelled) continue;
         if (pending.phase === 'produce') {
-          pending.controller.abort(slot.session.lost);
-          pending.result.reject(slot.session.lost);
           pending.state = 'cancelling';
+          pending.result.reject(slot.session.lost);
+          pending.controller.abort(slot.session.lost);
         } else if (pending.phase === 'prepared' || pending.state === 'queued')
           this.finish(pending, undefined, slot.session.lost);
       }

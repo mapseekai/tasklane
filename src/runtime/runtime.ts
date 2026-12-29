@@ -1999,9 +1999,17 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
     pool.slots.add(slot);
     this.counters.workerStarts++;
     bind?.(slot);
+    const subscribe = (unsubscribe: () => void) => {
+      // The endpoint can synchronously trigger retire() before returning its cleanup.
+      if (slot.stopped) {
+        this.removeListener(unsubscribe);
+        throw new Error('Worker failed synchronously during subscription');
+      }
+      slot.subscriptions.push(unsubscribe);
+    };
     try {
-      slot.subscriptions.push(endpoint.onMessage((message) => this.receive(slot, message)));
-      slot.subscriptions.push(
+      subscribe(endpoint.onMessage((message) => this.receive(slot, message)));
+      subscribe(
         endpoint.onFailure((error) => {
           void this.retire(
             slot,
@@ -2685,6 +2693,15 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
         void this.retire(slot, new RuntimeError('CLOSED', 'Idle worker expired'));
     }, slot.pool.options.idleTimeoutMs);
   }
+  private removeListener(unsubscribe: () => void): void {
+    try {
+      unsubscribe();
+    } catch (error) {
+      this.observe(
+        new RuntimeError('WORKER_FAILED', 'Endpoint listener cleanup failed', { cause: error }),
+      );
+    }
+  }
   private retire(slot: Slot, reason: Error): Promise<void> {
     if (slot.stopped) return slot.stopped;
     const stopped = deferred<void>();
@@ -2697,15 +2714,7 @@ export class WorkerRuntime<T extends Catalog<T> = TaskMap> {
     slot.terminationFailed = false;
     clearTimeout(slot.startupTimer);
     clearTimeout(slot.idleTimer);
-    for (const unsubscribe of slot.subscriptions) {
-      try {
-        unsubscribe();
-      } catch (error) {
-        this.observe(
-          new RuntimeError('WORKER_FAILED', 'Endpoint listener cleanup failed', { cause: error }),
-        );
-      }
-    }
+    for (const unsubscribe of slot.subscriptions) this.removeListener(unsubscribe);
     slot.subscriptions = [];
     slot.ready.reject(reason);
     if (slot.session && !slot.session.closed && !slot.session.lost) {

@@ -69,6 +69,24 @@ test('remote error fields and details are bounded and invalid details preserve t
   );
 });
 
+test('remote error details preserve trailing holes within the array limit', () => {
+  const values = new Array(3);
+  values[0] = 1;
+  const details = { values, empty: new Array(128) };
+  const wire = structuredClone(encodeError(Object.assign(new Error('sparse'), { details })));
+  assert.equal(wire.detailsOmitted, undefined);
+  assert.deepEqual(wire.details, details);
+  assert.deepEqual(decodeError(wire).remoteError.details, details);
+  assert.equal(encodeError({ details: new Array(129) }).detailsOmitted, true);
+  const inconsistent = new Proxy(Object.assign([], { 128: 1 }), {
+    get: (target, key) => (key === 'length' ? 1 : Reflect.get(target, key)),
+  });
+  assert.equal(encodeError({ details: inconsistent }).detailsOmitted, true);
+  assert.throws(() => decodeError({ ...wire, details: new Array(129) }), {
+    code: 'PROTOCOL_ERROR',
+  });
+});
+
 test('remote failures remain encodable when error metadata cannot be inspected', () => {
   const revoked = Proxy.revocable({}, {});
   revoked.revoke();

@@ -174,6 +174,44 @@ test('unreadable startup failures retire the Worker and release its cache reserv
   }
 });
 
+test('synchronous failure during subscription cleans up listeners and skips the handshake', async (t) => {
+  for (const failAt of ['message', 'failure']) {
+    const events = [];
+    const { rt } = fake(t, (endpoint) => ({
+      ...endpoint,
+      onMessage(listener) {
+        events.push('message');
+        if (failAt === 'message') listener({ type: 'invalid' });
+        return () => events.push('off-message');
+      },
+      onFailure(listener) {
+        events.push('failure');
+        listener(new Error('already failed'));
+        return () => {
+          events.push('off-failure');
+          throw new Error('cleanup failed');
+        };
+      },
+      postMessage(message) {
+        events.push(message.type);
+      },
+    }));
+    const task = rt.createScope().enqueue('ping', options(1));
+    await assert.rejects(task.result, { code: 'WORKER_FAILED' });
+    await task.settled;
+    await until(() => rt.stats.workers === 0);
+    assert.deepEqual(
+      events,
+      failAt === 'message'
+        ? ['message', 'off-message']
+        : ['message', 'failure', 'off-message', 'off-failure'],
+    );
+    assert.equal(rt.stats.workerTerminations, 1);
+    assert.equal(rt.stats.reserved.cacheBytes, 0);
+    assert.equal(rt.stats.observerErrors, failAt === 'failure' ? 1 : 0);
+  }
+});
+
 test('startup handshake timeout never prepares input', async () => {
   const link = createLoopback();
   let prepared = false;

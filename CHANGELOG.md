@@ -19,6 +19,8 @@
 - Preserve cancellation reasons and final states when a nested hard cancellation causes Session loss, even if the caller immediately requests another Session.
 - Keep `SESSION_LOST` and the failed task state if an async producer cancels itself after Session loss.
 - Settle preparation failures and retire failed Workers even when the thrown value cannot be converted to text. Preserve remote error replies and cleanup retries when error metadata cannot be inspected.
+- Preserve trailing empty slots in remote error detail arrays.
+- Unsubscribe listeners and skip the handshake if a custom Worker endpoint fails during listener registration.
 
 ## 0.2.0 — 2026-11-01
 

@@ -44,9 +44,14 @@ function details(value: unknown): ErrorDetail {
       Object.getPrototypeOf(item) !== null
     )
       throw new Error('Error details require plain data');
-    if (array && item.length > 128) throw new Error('Error detail array is too wide');
+    // Enumerable keys alone cannot represent trailing holes in an array.
+    const length = array ? item.length : 0;
+    if (!Number.isInteger(length) || length < 0 || length > 128)
+      throw new Error('Invalid error detail array length');
     seen.add(item);
-    const result: ErrorDetail[] | { [key: string]: ErrorDetail } = array ? [] : {};
+    const result: ErrorDetail[] | { [key: string]: ErrorDetail } = array
+      ? new Array<ErrorDetail>(length)
+      : {};
     for (const key in item) {
       if (!Object.hasOwn(item, key)) continue;
       charge(key.length * 2);
@@ -59,6 +64,8 @@ function details(value: unknown): ErrorDetail {
         configurable: true,
       });
     }
+    if (Array.isArray(result) && result.length !== length)
+      throw new Error('Error detail array changed length');
     seen.delete(item);
     return result;
   };

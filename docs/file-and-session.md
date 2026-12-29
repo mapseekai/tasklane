@@ -6,7 +6,7 @@
 
 任务用 `blobLimits` 声明文件内容的逻辑大小上限，用 `budget.inputBytes` 预留消息元数据空间。协议通过附件表传递 `File` / `Blob`，在 Worker 内按范围读取。计费规则见 [资源与调度契约](resources.md#fileblob-附件)。
 
-分块示例包含 [Worker 处理器](https://github.com/mapseekai/tasklane/blob/v0.2.0/examples/file-chunks/handlers.mjs)、[浏览器入口](https://github.com/mapseekai/tasklane/blob/v0.2.0/examples/file-chunks/worker.mjs) 和 [拉取客户端](https://github.com/mapseekai/tasklane/blob/v0.2.0/examples/file-chunks/read.mjs)。请在源码仓库根目录执行 `pnpm dev`，然后在示例页控制台运行以下代码。
+分块示例包含 [Worker 处理器](https://github.com/mapseekai/tasklane/blob/v0.3.0/examples/file-chunks/handlers.mjs)、[浏览器入口](https://github.com/mapseekai/tasklane/blob/v0.3.0/examples/file-chunks/worker.mjs) 和 [拉取客户端](https://github.com/mapseekai/tasklane/blob/v0.3.0/examples/file-chunks/read.mjs)。请在源码仓库根目录执行 `pnpm dev`，然后在示例页控制台运行以下代码。
 
 ```js
 const { createWorkerRuntime, browserWorker } = await import('/dist/index.js');

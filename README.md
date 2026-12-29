@@ -41,7 +41,9 @@ tasklane 统一管理 Worker 生命周期、任务调度、五类资源预算、
 
 ## 安装与验证
 
-当前版本 `0.2.0`（Worker 协议 v7，升级时主线程包与 Worker bundle 需同步更新）。源码构建和 Node 示例需要 Node.js 22+ 与 pnpm。
+当前版本 `0.3.0`（Worker 协议 v7，升级时主线程包与 Worker bundle 需同步更新）。源码构建和 Node 示例需要 Node.js 22+ 与 pnpm。
+
+从 0.2 升级时，如果 TypeScript 报告动态任务名与输入不匹配，请先收窄任务名，或将任务名与选项[配对转发](docs/api.md#动态任务名与输入类型)。准备输入时请在返回前构造完整的转移列表。
 
 ```sh
 npm install @mapseekai/tasklane
@@ -154,7 +156,9 @@ serve<Tasks>(browserHost(self), {
 
 ### Node.js
 
-Node.js 使用 `@mapseekai/tasklane/node` 导出的 `nodeWorker()` 和 `nodeHost()`，任务模型不变。可运行仓库示例：
+Node.js 使用 `@mapseekai/tasklane/node` 导出的 `nodeWorker()` 和 `nodeHost()`。TypeScript 项目需要与 Node.js 主版本匹配的 `@types/node` 来解析 `node:worker_threads` 类型。例如，Node.js 22 项目可运行 `npm install -D @types/node@22`。
+
+在源码仓库中运行 Node.js 示例
 
 ```sh
 pnpm build

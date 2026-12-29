@@ -1,12 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-30
+
+### Upgrade notes
+
+- TypeScript now checks dynamic task names across scopes, sessions, groups, and sized results. Generic callers may need to narrow the name or forward a matching tuple of arguments. Both enqueue methods accept matching tuples extracted with `Parameters`.
+- Build the transfer list before returning a prepared input. The runtime snapshots it once before reading the payload. Worker protocol v7 is unchanged.
+
+### Fixes and improvements
 
 - Prevent Worker factory cancellation from admitting a finished task twice and exceeding the result lease limit.
 - Isolate rejected progress and diagnostic callbacks without delaying progress acknowledgements.
 - Preserve cancellation and cleanup when the cancellation reason cannot be converted to text.
 - Stop dispatch and buffer transfer if reading the prepared input cancels the task.
-- Tighten TypeScript checks for dynamic task names across scopes, sessions, groups, and sized results. Generic callers may need to narrow the name or forward a matching tuple of arguments. Both enqueue methods accept matching tuples extracted with `Parameters`.
 - Reuse the scheduler's heap index when updating service history for groups with many blocked lanes.
 - Reuse packet and Blob measurements within a single dispatch or receive step.
 - Link packaged file-chunk documentation to the versioned examples in the source repository.

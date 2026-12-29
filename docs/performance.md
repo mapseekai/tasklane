@@ -2,7 +2,7 @@
 
 所有基准脚本均按当前协议规则预留元数据额度：输入输出包含元数据计费，结果在首次读取 `lease.value` 时解码，调度默认严格优先级。
 
-仓库 `docs/results/node.json`、`docs/results/browser.json` 和 `docs/results/stress.json` 为 2026-09-24 协议更新前的历史快照，保留用于复现和对照。评估当前 `0.2.0` 实现需重新运行完整矩阵；当前功能验收见 [测试与验收](testing.md)。
+仓库 `docs/results/node.json`、`docs/results/browser.json` 和 `docs/results/stress.json` 为 2026-09-24 协议更新前的历史快照，保留用于复现和对照。评估当前 `0.3.0` 实现需重新运行完整矩阵；当前功能验收见 [测试与验收](testing.md)。
 
 ## 数组编解码基准
 

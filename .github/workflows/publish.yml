@@ -117,7 +117,7 @@ jobs:
     needs: prepare
     if: ${{ !inputs.verify_only }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment: npm
     permissions:
       contents: read
@@ -147,13 +147,16 @@ jobs:
             fi
             npm publish ./package.tgz --ignore-scripts --access public --tag latest
           fi
-          for attempt in {1..12}; do
+          # npm can accept the upload minutes before the package is available.
+          # Retry only registry reads while processing completes.
+          for attempt in {1..60}; do
+            if (( attempt > 1 )); then sleep 15; fi
             if npm view "$package@latest" version dist.integrity --json --prefer-online |
-              jq -e --arg v "$version" --arg i "$integrity" '.version == $v and ."dist.integrity" == $i'; then
+              jq -e --arg v "$version" --arg i "$integrity" '.version == $v and ."dist.integrity" == $i' >/dev/null; then
               echo "Verified $package@latest = $version ($integrity)"
               exit 0
             fi
-            sleep 5
+            echo "Registry verification $attempt/60 for $TAG has not matched yet"
           done
           echo "::error::Registry latest or tarball integrity did not match $TAG"
           exit 1

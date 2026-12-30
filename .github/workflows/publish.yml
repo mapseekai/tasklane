@@ -1,0 +1,159 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag (vX.Y.Z)
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 to reuse a release tarball instead of building from the tag
+        type: string
+      verify_only:
+        description: Prepare and validate the archive without requesting npm access
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tasklane-npm-latest
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'mapseekai/tasklane' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the release, main history and CI for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            { echo "::error::Expected a stable vX.Y.Z tag"; exit 1; }
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft or .isPrerelease | not)'
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          [[ "$GITHUB_EVENT_NAME" != release || "$sha" == "$GITHUB_SHA" ]] ||
+            { echo "::error::Tag no longer points to the release commit"; exit 1; }
+          echo "Checking $TAG at $sha"
+          # The tag push and publication of a release can arrive together.
+          while true; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$sha" |
+              jq -r --arg tag "$TAG" --arg sha "$sha" '
+                [.workflow_runs[] | select(.head_sha == $sha and
+                  (.head_branch == "main" or .head_branch == $tag))][0] |
+                if .status == "completed" then .conclusion else "pending" end')
+            case "$status" in
+              success) break ;;
+              pending) sleep 15 ;;
+              *) echo "::error::CI for $sha ended with $status"; exit 1 ;;
+            esac
+          done
+          git switch --detach "$sha"
+          jq -e --arg version "${TAG#v}" '
+            .name == "@mapseekai/tasklane" and .version == $version' package.json
+      - name: Download the verified release package
+        if: inputs.sha256 != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        shell: bash
+        run: |
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "::error::Invalid SHA-256"; exit 1; }
+          gh release download "$TAG" --pattern "mapseekai-tasklane-${TAG#v}.tgz" --output package.tgz
+          echo "$EXPECTED_SHA256  package.tgz" | sha256sum -c -
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        if: inputs.sha256 == ''
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: inputs.sha256 == ''
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Pack the tagged source
+        if: inputs.sha256 == ''
+        run: |
+          pnpm install --frozen-lockfile
+          npm pack
+          mv "mapseekai-tasklane-${TAG#v}.tgz" package.tgz
+      - name: Check package identity
+        id: package
+        run: |
+          tar -xOzf package.tgz package/package.json | cmp - package.json
+          echo "sha256=$(sha256sum package.tgz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-package
+          path: package.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    if: ${{ !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-package
+      - name: Publish with OIDC and verify the registry tarball
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.prepare.outputs.sha256 }}
+        run: |
+          echo "$EXPECTED_SHA256  package.tgz" | sha256sum -c -
+          package=@mapseekai/tasklane
+          version=${TAG#v}
+          integrity="sha512-$(openssl dgst -sha512 -binary package.tgz | openssl base64 -A)"
+          latest=$(npm view "$package@latest" version --prefer-online)
+          if [[ "$latest" != "$version" ]]; then
+            if [[ "$(printf '%s\n' "$latest" "$version" | sort -V | tail -1)" != "$version" ]]; then
+              echo "::error::Refusing to replace latest ($latest) with $version"
+              exit 1
+            fi
+            npm publish ./package.tgz --ignore-scripts --access public --tag latest
+          fi
+          for attempt in {1..12}; do
+            if npm view "$package@latest" version dist.integrity --json --prefer-online |
+              jq -e --arg v "$version" --arg i "$integrity" '.version == $v and ."dist.integrity" == $i'; then
+              echo "Verified $package@latest = $version ($integrity)"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Registry latest or tarball integrity did not match $TAG"
+          exit 1
